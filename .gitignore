@@ -6,6 +6,9 @@ node_modules
 .env.production.local
 
 server/.*
+server/results
+server/uploads
+server/reports
 
 dist
 build
