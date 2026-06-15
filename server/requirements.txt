@@ -34,9 +34,10 @@ flake8>=6.1.0
 mypy>=1.5.1
 
 # Web Scraping and Analysis
-pyppeteer>=1.0.2
+# Playwright replaces the unmaintained pyppeteer. After installing, run:
+#   playwright install chromium
+playwright>=1.40.0
 aiofiles>=0.7.0
-websockets>=10.0
 
 # Linting Tools
 pylint>=3.0.3

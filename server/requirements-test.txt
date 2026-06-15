@@ -1,0 +1,17 @@
+# Lightweight dependencies for running the test suite.
+#
+# The suite stubs the heavy CV/ML pieces (YOLO, EasyOCR) and the Figma API, so
+# Torch/Ultralytics/EasyOCR are NOT required to run it. Install these instead of
+# the full requirements.txt for a fast test environment.
+
+pytest>=7.4.0
+fastapi>=0.109.1
+httpx>=0.26,<0.28          # starlette's TestClient is incompatible with httpx>=0.28
+pydantic-settings>=2.1.0
+python-multipart>=0.0.9
+numpy>=1.24.3
+pillow>=10.2.0
+reportlab>=4.0.4
+requests>=2.31.0
+sqlalchemy>=2.0.39
+opencv-python-headless>=4.8.0

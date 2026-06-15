@@ -387,7 +387,32 @@ function AnalysisResults({ analysisResult, imageUrl }) {
             result.suggestions.length > 0 ? (
               <ul>
                 {result.suggestions.map((suggestion, index) => (
-                  <li key={index}>{suggestion}</li>
+                  <li key={index}>
+                    {typeof suggestion === "string" ? (
+                      suggestion
+                    ) : (
+                      <>
+                        <strong>
+                          {suggestion.issue || suggestion.suggestion}
+                        </strong>
+                        {suggestion.priority
+                          ? ` (${suggestion.priority} priority)`
+                          : ""}
+                        {suggestion.suggestion &&
+                        suggestion.suggestion !== suggestion.issue
+                          ? `: ${suggestion.suggestion}`
+                          : ""}
+                        {Array.isArray(suggestion.specific_actions) &&
+                          suggestion.specific_actions.length > 0 && (
+                            <ul>
+                              {suggestion.specific_actions.map((action, i) => (
+                                <li key={i}>{action}</li>
+                              ))}
+                            </ul>
+                          )}
+                      </>
+                    )}
+                  </li>
                 ))}
               </ul>
             ) : typeof result.suggestions === "string" ? (

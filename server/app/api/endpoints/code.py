@@ -4,7 +4,7 @@ from typing import Optional, Dict
 from app.core.config import settings
 from app.services.code_review import analyze_code
 from app.services.file_service import process_multiple_files
-from app.core.utils import validate_url
+from app.core.utils import validate_url, is_safe_public_url
 
 router = APIRouter()
 
@@ -24,6 +24,12 @@ async def review_code(
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid URL provided"
+                )
+            # Block fetches to internal/private hosts (SSRF guard)
+            if not is_safe_public_url(url):
+                raise HTTPException(
+                    status_code=400,
+                    detail="URL resolves to a disallowed (non-public) address"
                 )
         elif not any([js_file, css_file, html_file]):
             raise HTTPException(

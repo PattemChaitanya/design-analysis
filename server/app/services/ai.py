@@ -1,33 +1,33 @@
 import cv2
 import numpy as np
-import torch
 import requests
-import matplotlib.pyplot as plt
-# from transformers import pipeline
-from sklearn.ensemble import IsolationForest
 from PIL import Image
-import torchvision.transforms as transforms
 import os
-import easyocr
-from ultralytics import YOLO
 import json
-from typing import Dict, List, Any, Tuple, Union
+from typing import Dict, List, Any
 from colorsys import rgb_to_hsv
-from scipy.spatial import distance
 from ..db.database import SessionLocal, ReviewHistory
 import io
 import traceback
 import uuid
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from ..core.config import settings
 
 # Initialize models lazily
 _reader = None
 _yolo_model = None
 
+# Single-worker pool so heavy CV/ML work runs off the event loop while staying
+# serialized — the shared YOLO/OCR models are not safe for concurrent inference.
+_analysis_executor = ThreadPoolExecutor(max_workers=1)
+
 
 def get_reader():
     global _reader
     if _reader is None:
+        # Imported lazily so the Torch/EasyOCR stack only loads on first OCR call
+        import easyocr
         _reader = easyocr.Reader(['en'])
     return _reader
 
@@ -35,6 +35,8 @@ def get_reader():
 def get_yolo_model():
     global _yolo_model
     if _yolo_model is None:
+        # Imported lazily so Ultralytics/Torch only loads on first detection call
+        from ultralytics import YOLO
         _yolo_model = YOLO('yolov8n.pt')
     return _yolo_model
 
@@ -115,6 +117,7 @@ def analyze_design(input_path, url_mode=False):
 
         # 6. Generate suggestions
         suggestions = generate_suggestions(
+            image,
             ui_components,
             text_elements,
             layout_analysis,
@@ -169,6 +172,18 @@ def analyze_design(input_path, url_mode=False):
             "error": str(e),
             "success": False
         }
+
+
+async def analyze_design_async(input_path, url_mode=False) -> Dict[str, Any]:
+    """
+    Async wrapper around :func:`analyze_design`.
+
+    Runs the blocking, CPU/GPU-heavy analysis in a dedicated single-worker
+    thread pool so it does not block the FastAPI event loop.
+    """
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _analysis_executor, analyze_design, input_path, url_mode)
 
 
 def detect_ui_components(image: np.ndarray) -> List[Dict[str, Any]]:
@@ -327,6 +342,7 @@ def analyze_hierarchy(components: List[Dict[str, Any]]) -> float:
 
 
 def generate_suggestions(
+    image: np.ndarray,
     ui_components: List[Dict[str, Any]],
     text_elements: List[Dict[str, Any]],
     layout: Dict[str, Any],
@@ -340,7 +356,6 @@ def generate_suggestions(
         suggestions = []
 
         # Detect content type for context-aware suggestions
-        image = cv2.imread(input_path) if input_path else None
         content_type = detect_content_type(
             image, ui_components) if image is not None else "mixed"
 
@@ -411,26 +426,6 @@ def save_analysis_results(image_path: str, results: Dict[str, Any]) -> None:
         print(f"Error saving to database: {str(e)}")
     finally:
         db.close()
-
-
-def analyze_composition(image):
-    """Analyze image composition."""
-    try:
-        # Basic composition analysis
-        height, width = image.shape[:2]
-        aspect_ratio = width / height
-
-        # Rule of thirds analysis
-        third_h = height // 3
-        third_w = width // 3
-
-        return {
-            "aspect_ratio": aspect_ratio,
-            "balanced": is_balanced(image),
-            "follows_rule_of_thirds": check_rule_of_thirds(image, third_h, third_w)
-        }
-    except Exception as e:
-        return {"error": str(e)}
 
 
 def analyze_colors(image: np.ndarray) -> Dict[str, Any]:
@@ -656,7 +651,7 @@ def calculate_overall_score(results: Dict[str, Any]) -> float:
                            for comp in results["ui_components"]]
             comp_score = sum(conf_scores) / \
                 len(conf_scores) if conf_scores else 0
-            scores.append(comp_score * 0.3)
+            scores.append(comp_score * 0.2)
 
         return sum(scores) if scores else 0.0
     except Exception as e:
@@ -664,10 +659,6 @@ def calculate_overall_score(results: Dict[str, Any]) -> float:
         return 0.0
 
 # Helper functions (implement these based on your needs)
-
-
-def is_balanced(image):
-    return True  # Placeholder
 
 
 def check_rule_of_thirds(image, third_h, third_w):
@@ -962,10 +953,17 @@ def save_review_history(figma_file_key, issues, suggestions, image_path):
     db.close()
 
 
-def analyze_design_from_url(image_url: str) -> Dict[str, Any]:
+async def analyze_design_from_url(
+    image_url: str,
+    file_key: str = None,
+    metadata: Dict[str, Any] = None,
+) -> Dict[str, Any]:
     """
     Analyze design from a URL.
     Downloads the image and runs the analysis pipeline.
+
+    ``file_key`` and ``metadata`` are accepted for caller compatibility (e.g. the
+    Figma flow) and are not required by the image analysis itself.
     """
     try:
         # Download image
@@ -983,8 +981,8 @@ def analyze_design_from_url(image_url: str) -> Dict[str, Any]:
         with open(image_path, "wb") as file:
             file.write(response.content)
 
-        # Run analysis
-        result = analyze_design(image_path)
+        # Run analysis off the event loop
+        result = await analyze_design_async(image_path)
 
         # Clean up temp file
         try:

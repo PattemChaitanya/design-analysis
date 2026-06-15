@@ -6,12 +6,11 @@ from pydantic import BaseModel, HttpUrl
 import os
 import logging
 from typing import Dict, Any, Optional, List
-from .services import analyze_design, analyze_design_from_url
-from .core.utils import sanitize_filename, validate_url
+from .services import analyze_design_async, analyze_design_from_url
+from .core.utils import sanitize_filename, validate_image_url, is_safe_public_url
 from .core.config import settings
 from .api.endpoints import design, code
 from .services.file_service import save_uploaded_file
-from .services.token_service import token_manager
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -72,8 +71,8 @@ async def analyze_design_endpoint(file: UploadFile = File(...)) -> Dict[str, Any
         # Save the uploaded file
         file_path = await save_uploaded_file(file)
 
-        # Run the analysis
-        result = analyze_design(file_path)
+        # Run the analysis off the event loop
+        result = await analyze_design_async(file_path)
 
         return {
             "success": True,
@@ -103,9 +102,8 @@ async def analyze_url_endpoint(
     figma_file_key: Optional[str] = Query(
         None, description="Figma file key or URL"),
     url: Optional[str] = Query(None, description="Image URL to analyze"),
-    # now it's required and in the URL
-    access_token: Optional[str] = Query(...,
-                                        description="Figma access token for private files")
+    access_token: Optional[str] = Query(
+        None, description="Figma access token for private files")
 ) -> Dict[str, Any]:
     """
     Analyze a design from a URL and return design insights.
@@ -123,10 +121,17 @@ async def analyze_url_endpoint(
                      "detail": "No URL provided for analysis"}
         )
 
-    if not validate_url(url):
+    if not validate_image_url(url):
         return JSONResponse(
             status_code=400,
             content={"success": False, "detail": "Invalid URL format"}
+        )
+
+    if not is_safe_public_url(url):
+        return JSONResponse(
+            status_code=400,
+            content={"success": False,
+                     "detail": "URL resolves to a disallowed (non-public) address"}
         )
 
     try:

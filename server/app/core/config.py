@@ -13,8 +13,8 @@ class Settings(BaseSettings):
     REPORTS_FOLDER: str = os.path.join(os.getcwd(), "reports")
     TEMP_FOLDER: str = os.path.join(os.getcwd(), "temp")
 
-    # API endpoints
-    AI_SERVICE_URL: str = "http://localhost:8000"
+    # Maximum size (in bytes) accepted for a single uploaded file (default 10 MB)
+    MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024
 
     # Figma API settings
     FIGMA_ACCESS_TOKEN: str = ""  # Default empty, should be set in .env

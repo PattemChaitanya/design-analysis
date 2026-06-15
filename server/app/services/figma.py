@@ -3,8 +3,9 @@ import httpx
 import re
 from ..core.config import settings
 
-# Regex pattern to extract file key from Figma URL
-FIGMA_URL_PATTERN = r"figma\.com\/file\/([a-zA-Z0-9]+)"
+# Regex pattern to extract file key from a Figma URL.
+# Figma serves designs under both /file/ (legacy) and /design/ (current) paths.
+FIGMA_URL_PATTERN = r"figma\.com/(?:file|design)/([a-zA-Z0-9]+)"
 
 
 def extract_file_key_from_url(url: str) -> str:
@@ -135,16 +136,23 @@ async def fetch_figma_data(file_key: str, access_token: Optional[str] = None) ->
             raise e
 
 
-async def check_figma_access(file_key: str, access_token: Optional[str] = None) -> Tuple[bool, str]:
+async def check_figma_access(
+    file_key: str, access_token: Optional[str] = None
+) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
     """
-    Check if the provided Figma file is accessible.
+    Check access to a Figma file and resolve its first rendered screenshot.
 
     Args:
         file_key: Figma file key or URL
         access_token: Personal access token for private files
 
     Returns:
-        Tuple of (is_accessible, message)
+        Tuple of (is_accessible, image_url, metadata).
+        - is_accessible is False when the file is private and the token is
+          missing/invalid (HTTP 403).
+        - image_url is the PNG URL of the first frame, or None when the file
+          contains no frames to render.
+        - metadata holds the file's name/lastModified/version (None on 403).
     """
     # Extract file key if a URL was provided
     file_key = extract_file_key_from_url(file_key)
@@ -162,11 +170,35 @@ async def check_figma_access(file_key: str, access_token: Optional[str] = None) 
                 timeout=30.0
             )
             response.raise_for_status()
-            return True, "Access granted"
-
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 403:
-                return False, "This appears to be a private Figma file. Please provide an access token."
-            return False, f"Error accessing Figma file: {str(e)}"
-        except Exception as e:
-            return False, f"Unexpected error: {str(e)}"
+                return False, None, None
+            raise
+
+        data = response.json()
+        metadata = {
+            "name": data.get("name", "Untitled Design"),
+            "lastModified": data.get("lastModified", ""),
+            "version": data.get("version", ""),
+        }
+
+        # Find every frame so we can render it to an image
+        frame_ids: List[str] = []
+        await extract_frames(
+            data.get("document", {}).get("children", []), frame_ids)
+
+        image_url = None
+        if frame_ids:
+            images_response = await client.get(
+                f"https://api.figma.com/v1/images/{file_key}",
+                params={"ids": ",".join(frame_ids),
+                        "format": "png", "scale": 2},
+                headers=headers,
+                timeout=30.0
+            )
+            images_response.raise_for_status()
+            images = images_response.json().get("images", {})
+            image_url = next(
+                (url for url in images.values() if url), None)
+
+        return True, image_url, metadata

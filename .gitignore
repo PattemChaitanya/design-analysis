@@ -9,9 +9,17 @@ server/.*
 server/results
 server/uploads
 server/reports
+server/temp
+
+# SQLite databases (created on first run)
+*.db
+
+# Model weights (yolov8n.pt is downloaded automatically by ultralytics)
+*.pt
 
 dist
 build
 pycache
 __pycache__
+*.pyc
 venv

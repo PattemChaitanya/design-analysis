@@ -1,16 +1,16 @@
 from fastapi import APIRouter, HTTPException, File, UploadFile, Query, Body, Header, Request
 from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel
-import httpx
 import os
 import json
 import uuid
-from typing import Optional, Dict, Any
+from typing import Optional
 from app.core.config import settings
-from app.services.figma import fetch_figma_data, fetch_figma_screenshots, extract_file_key_from_url, check_figma_access
-from app.services.ai import analyze_design, analyze_design_from_url
+from app.services.figma import fetch_figma_data, extract_file_key_from_url, check_figma_access
+from app.services.ai import analyze_design_async, analyze_design_from_url
 from app.services.report_generator import generate_pdf_report
 from app.services.file_service import save_uploaded_file
+from app.services.token_service import token_manager
 
 router = APIRouter()
 
@@ -31,49 +31,6 @@ async def design_review(figma_file_key: str):
             status_code=500, detail="Error fetching Figma data")
 
 
-@router.get("/analyze-figma")
-async def analyze_figma(figma_file_key: str, access_token: Optional[str] = None):
-    """Analyze Figma design using AI."""
-    if not figma_file_key:
-        raise HTTPException(status_code=400, detail="Missing Figma file key")
-
-    try:
-        # Fetch screenshots from Figm
-        screenshots = await fetch_figma_screenshots(figma_file_key, access_token)
-
-        if not screenshots:
-            raise HTTPException(
-                status_code=404, detail="No screenshots found in the Figma file")
-
-        # Get the first screenshot URL
-        first_image_url = next(iter(screenshots.values()))
-
-        # Send to AI service for analysis
-        async with httpx.AsyncClient() as client:
-            ai_response = await client.post(
-                f"{settings.AI_SERVICE_URL}/analyze-url",
-                json={"imageUrl": first_image_url}
-            )
-            ai_response.raise_for_status()
-            ai_data = ai_response.json()
-
-        return JSONResponse(content={
-            "success": True,
-            "issues": ai_data.get("issues", []),
-            "suggestions": ai_data.get("suggestions", []),
-            "annotated_image": ai_data.get("annotated_image")
-        })
-
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except httpx.HTTPError as e:
-        raise HTTPException(
-            status_code=500, detail=f"Error communicating with AI service: {str(e)}")
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Error processing Figma design: {str(e)}")
-
-
 @router.post("/analyze-design")
 async def analyze_design_api(file: UploadFile = File(...)):
     """Analyze design file using AI."""
@@ -81,8 +38,8 @@ async def analyze_design_api(file: UploadFile = File(...)):
         # Use the file service to save the uploaded file
         file_path = await save_uploaded_file(file)
 
-        # Run AI Analysis
-        result = analyze_design(file_path)
+        # Run AI Analysis off the event loop
+        result = await analyze_design_async(file_path)
         return {"status": "success", "data": result}
     except HTTPException:
         # Re-raise HTTP exceptions
@@ -245,16 +202,20 @@ async def analyze_figma_url(
     - For private files: also provide your Figma personal access token in the header
     """
     try:
-        print("Analyzing Figma URL:", figma_file_key, access_token)
-        # Extract file key if full URL was provided
+        # Throttle per-token to avoid hammering the Figma API
+        if access_token and not token_manager.check_rate_limit(access_token):
+            return JSONResponse(
+                status_code=429,
+                content={"success": False,
+                         "detail": "Rate limit exceeded. Please try again shortly."}
+            )
+
+        # Extract file key if a full URL was provided
         file_key = extract_file_key_from_url(figma_file_key)
 
-        print("Extracted file key:", file_key)
-
-        # Check if file is accessible (using cached result if available)
-        is_accessible, figma_url, metadata = await check_figma_access(file_key, access_token)
-
-        print("Figma file accessible:", is_accessible, figma_url, metadata)
+        # Check access and resolve the first rendered frame. The token (when
+        # supplied) is used only to authenticate against the Figma API.
+        is_accessible, image_url, metadata = await check_figma_access(file_key, access_token)
 
         if not is_accessible:
             return JSONResponse(
@@ -269,8 +230,17 @@ async def analyze_figma_url(
                 }
             )
 
-        # If accessible, analyze the design
-        result = await analyze_design_from_url(figma_url, file_key, metadata)
+        if not image_url:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "success": False,
+                    "detail": "No design frames found in the Figma file"
+                }
+            )
+
+        # Run the analysis pipeline on the rendered design
+        result = await analyze_design_from_url(image_url, file_key, metadata)
 
         return {
             "success": True,

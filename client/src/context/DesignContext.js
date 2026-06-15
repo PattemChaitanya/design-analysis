@@ -236,19 +236,22 @@ export const DesignProvider = ({ children }) => {
     setImageUrl("");
 
     try {
-      let url = `${SERVER_URL}/analyze/url?figma_file_key=${figmaFileKey}`;
-
-      // Always include access token if provided, regardless of whether file is private
-      if (accessToken) {
-        url += `&access_token=${accessToken}`;
-      }
-
-      console.log("Sending request to:", url);
-
-      const response = await axios.get(url);
+      // Send the PAT as a header (never in the URL/query) so it cannot leak
+      // into server access logs or browser history.
+      const response = await axios.get(`${SERVER_URL}/design/analyze/url`, {
+        params: { figma_file_key: figmaFileKey },
+        headers: accessToken ? { "access-token": accessToken } : {},
+      });
       console.log("Received response:", response.status);
 
-      const result = response.data;
+      // The Figma endpoint wraps results as { success, data, figma_metadata }.
+      // Unwrap to the analysis payload and surface the file metadata under the
+      // `file_info` shape the UI expects.
+      const envelope = response.data;
+      const result = envelope?.data || envelope;
+      if (envelope?.figma_metadata && result && typeof result === "object") {
+        result.file_info = envelope.figma_metadata;
+      }
       console.log("Figma analysis result:", result);
 
       setAnalysisResult(result);
@@ -411,7 +414,7 @@ export const DesignProvider = ({ children }) => {
     setIsGeneratingReport(true);
     try {
       const response = await fetch(
-        `${process.env.REACT_APP_API_BASE_URL || ""}/api/download-report`,
+        `${SERVER_URL}/design/download-report`,
         {
           method: "POST",
           headers: {

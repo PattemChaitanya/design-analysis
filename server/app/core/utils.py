@@ -1,5 +1,7 @@
 import os
 import re
+import socket
+import ipaddress
 import logging
 from PIL import Image
 from fastapi import HTTPException
@@ -70,8 +72,8 @@ def cleanup_file(file_path: str) -> None:
         )
 
 
-def validate_url(url: str, allowed_extensions: Set[str] = None) -> bool:
-    """Validate URL structure and allowed schemes."""
+def validate_image_url(url: str, allowed_extensions: Set[str] = None) -> bool:
+    """Validate that a URL points to a supported image or a Figma design."""
     if allowed_extensions is None:
         allowed_extensions = ALLOWED_EXTENSIONS
 
@@ -113,4 +115,34 @@ def validate_url(url: str, allowed_extensions: Set[str] = None) -> bool:
 
     except Exception as e:
         logger.error(f"Error validating URL: {str(e)}")
+        return False
+
+
+def is_safe_public_url(url: str) -> bool:
+    """
+    Return True only when the URL resolves exclusively to public IP addresses.
+
+    Guards server-side fetches (image downloads, website scraping) against SSRF
+    to loopback, private, link-local, reserved or multicast ranges such as the
+    cloud metadata endpoint (169.254.169.254).
+    """
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ALLOWED_URL_SCHEMES:
+            return False
+
+        host = parsed.hostname
+        if not host:
+            return False
+
+        # Reject any address the hostname resolves to that is not public.
+        for info in socket.getaddrinfo(host, None):
+            ip = ipaddress.ip_address(info[4][0])
+            if (ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+                return False
+
+        return True
+    except Exception as e:
+        logger.error(f"SSRF check failed for {url}: {str(e)}")
         return False

@@ -1,5 +1,4 @@
 import os
-import shutil
 import logging
 from fastapi import UploadFile, HTTPException
 from app.core.config import settings
@@ -30,9 +29,33 @@ async def save_uploaded_file(file: UploadFile, directory: str = None) -> str:
     file_path = os.path.join(directory, safe_filename)
 
     try:
-        # Save the file
+        # Stream the file to disk, enforcing the maximum upload size so a single
+        # request cannot exhaust disk space.
+        size = 0
+        chunk_size = 1024 * 1024  # 1 MB
+        too_large = False
         with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > settings.MAX_UPLOAD_SIZE:
+                    too_large = True
+                    break
+                buffer.write(chunk)
+
+        # Clean up and reject only after the file handle is closed, otherwise
+        # the removal fails on Windows (the file is still locked).
+        if too_large:
+            cleanup_file(file_path)
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "Uploaded file exceeds the maximum allowed size of "
+                    f"{settings.MAX_UPLOAD_SIZE // (1024 * 1024)} MB"
+                )
+            )
 
         # Validate if it's an image (optional)
         if file.content_type and file.content_type.startswith('image/'):
@@ -45,6 +68,9 @@ async def save_uploaded_file(file: UploadFile, directory: str = None) -> str:
 
         return file_path
 
+    except HTTPException:
+        # Validation/size errors already carry the right status code
+        raise
     except Exception as e:
         # Clean up any partially written file
         cleanup_file(file_path)

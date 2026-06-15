@@ -300,8 +300,27 @@ def generate_pdf_report(analysis_data, output_path):
 
             suggestions_list = []
             for suggestion in analysis_data['suggestions']:
-                suggestions_list.append(
-                    ListItem(Paragraph(suggestion, styles['BodyText'])))
+                if isinstance(suggestion, dict):
+                    # Structured suggestion: {issue, suggestion, priority, specific_actions}
+                    issue = suggestion.get('issue') or suggestion.get(
+                        'suggestion', 'Suggestion')
+                    recommendation = suggestion.get('suggestion', '')
+                    priority = suggestion.get('priority', '')
+
+                    header = f"<b>{issue}</b>"
+                    if priority:
+                        header += f" ({priority} priority)"
+                    if recommendation and recommendation != issue:
+                        header += f": {recommendation}"
+
+                    suggestions_list.append(
+                        ListItem(Paragraph(header, styles['BodyText'])))
+                    for action in suggestion.get('specific_actions', []):
+                        suggestions_list.append(
+                            ListItem(Paragraph(str(action), styles['BodyText'])))
+                else:
+                    suggestions_list.append(
+                        ListItem(Paragraph(str(suggestion), styles['BodyText'])))
 
             if suggestions_list:
                 story.append(ListFlowable(
